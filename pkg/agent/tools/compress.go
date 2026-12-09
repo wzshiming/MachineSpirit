@@ -20,10 +20,18 @@ const (
 	compressToolThreshold = 10
 )
 
+// defaultCompressSystemPrompt instructs the LLM how to summarize older
+// conversation messages during transcript compression.
+const defaultCompressSystemPrompt = `You are summarizing a conversation transcript. Create a concise summary that preserves:
+- Key decisions and their reasoning
+- Important facts, state, and context established
+- Task progress and outcomes
+- Any pending or incomplete items
+Write the summary as a brief narrative that can serve as context for continuing the conversation.`
+
 // CompressTool allows the agent to compress the conversation transcript.
 // Compression runs in a background goroutine using a separate sub-session
 // for the LLM summarization call, so the main thread is not blocked.
-// Results are reported back through the addInput callback.
 type CompressTool struct {
 	session     *session.Session
 	llmProvider llm.LLM
@@ -31,8 +39,6 @@ type CompressTool struct {
 
 // NewCompressTool creates a new Compress tool.
 // llmProvider is used to create the sub-session for summarization.
-// addInput is a callback that enqueues a message into the parent agent's
-// input queue when compression completes.
 func NewCompressTool(sess *session.Session, llmProvider llm.LLM) *CompressTool {
 	return &CompressTool{
 		session:     sess,
@@ -83,7 +89,7 @@ func (t *CompressTool) Execute(ctx context.Context, input json.RawMessage) (json
 	}
 
 	if params.SystemPrompt == "" {
-		params.SystemPrompt = agent.DefaultCompressSystemPrompt
+		params.SystemPrompt = defaultCompressSystemPrompt
 	}
 
 	// Prepare compression data synchronously (fast, no LLM call).
@@ -108,8 +114,7 @@ func (t *CompressTool) Execute(ctx context.Context, input json.RawMessage) (json
 }
 
 // runCompression performs the summarization in a background goroutine using a
-// dedicated sub-session, then applies the result to the main session and
-// reports back via addInput.
+// dedicated sub-session, then applies the result to the main session.
 func (t *CompressTool) runCompression(text string, keepRecent, originalSize int, systemPrompt string) {
 	ctx := context.Background()
 

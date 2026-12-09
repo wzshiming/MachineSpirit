@@ -9,7 +9,6 @@ import (
 
 	"github.com/wzshiming/MachineSpirit/pkg/agent"
 	"github.com/wzshiming/MachineSpirit/pkg/llm"
-	"github.com/wzshiming/MachineSpirit/pkg/persistence"
 )
 
 // stubLLM is a minimal LLM for testing that echoes back the prompt.
@@ -42,7 +41,7 @@ func collectingAddInput() (func(llm.Message), func() []llm.Message) {
 }
 
 func TestSubSessionToolName(t *testing.T) {
-	tool := NewSubSessionTool(nil, nil, nil, nil)
+	tool := NewSubSessionTool(nil, "", nil, nil)
 	if tool.Name() != "sub_session" {
 		t.Errorf("expected name 'sub_session', got %q", tool.Name())
 	}
@@ -50,7 +49,7 @@ func TestSubSessionToolName(t *testing.T) {
 
 func TestSubSessionToolEnabled(t *testing.T) {
 	// Without LLM and addInput, should be disabled
-	tool := NewSubSessionTool(nil, nil, nil, nil)
+	tool := NewSubSessionTool(nil, "", nil, nil)
 	if tool.Enabled() {
 		t.Error("expected tool to be disabled without LLM and addInput")
 	}
@@ -58,7 +57,7 @@ func TestSubSessionToolEnabled(t *testing.T) {
 	// With LLM and addInput, should be enabled
 	provider := &stubLLM{}
 	addInput, _ := collectingAddInput()
-	tool2 := NewSubSessionTool(provider, nil, addInput, nil)
+	tool2 := NewSubSessionTool(provider, "", addInput, nil)
 	if !tool2.Enabled() {
 		t.Error("expected tool to be enabled with LLM and addInput")
 	}
@@ -67,7 +66,7 @@ func TestSubSessionToolEnabled(t *testing.T) {
 func TestSubSessionToolStartValidation(t *testing.T) {
 	provider := &stubLLM{}
 	addInput, _ := collectingAddInput()
-	tool := NewSubSessionTool(provider, nil, addInput, func() []agent.Tool {
+	tool := NewSubSessionTool(provider, "", addInput, func() []agent.Tool {
 		return nil
 	})
 
@@ -97,15 +96,11 @@ func TestSubSessionToolStartValidation(t *testing.T) {
 
 func TestSubSessionToolStartAndList(t *testing.T) {
 	tmpDir := t.TempDir()
-	pm, err := persistence.NewPersistenceManager(tmpDir)
-	if err != nil {
-		t.Fatalf("Failed to create persistence manager: %v", err)
-	}
 
 	provider := &stubLLM{}
 	addInput, getInputs := collectingAddInput()
 
-	tool := NewSubSessionTool(provider, pm, addInput, func() []agent.Tool {
+	tool := NewSubSessionTool(provider, tmpDir, addInput, func() []agent.Tool {
 		return nil // Sub-sessions with no tools - the stub LLM will just echo
 	})
 
@@ -178,16 +173,12 @@ func TestSubSessionToolStartAndList(t *testing.T) {
 
 func TestSubSessionToolDuplicateName(t *testing.T) {
 	tmpDir := t.TempDir()
-	pm, err := persistence.NewPersistenceManager(tmpDir)
-	if err != nil {
-		t.Fatalf("Failed to create persistence manager: %v", err)
-	}
 
 	provider := &stubLLM{}
 	addInput, _ := collectingAddInput()
 
 	// Use a factory that creates a slow sub-session (bash tool with sleep)
-	tool := NewSubSessionTool(provider, pm, addInput, func() []agent.Tool {
+	tool := NewSubSessionTool(provider, tmpDir, addInput, func() []agent.Tool {
 		return nil
 	})
 
@@ -199,7 +190,7 @@ func TestSubSessionToolDuplicateName(t *testing.T) {
 		"name":   "dup-test",
 		"task":   "work",
 	})
-	_, err = tool.Execute(ctx, input)
+	_, err := tool.Execute(ctx, input)
 	if err != nil {
 		t.Fatalf("first start failed: %v", err)
 	}
@@ -215,7 +206,7 @@ func TestSubSessionToolDuplicateName(t *testing.T) {
 func TestSubSessionToolListEmpty(t *testing.T) {
 	provider := &stubLLM{}
 	addInput, _ := collectingAddInput()
-	tool := NewSubSessionTool(provider, nil, addInput, nil)
+	tool := NewSubSessionTool(provider, "", addInput, nil)
 
 	ctx := context.Background()
 	input, _ := json.Marshal(map[string]string{"action": "list"})

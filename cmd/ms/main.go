@@ -11,14 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Xuanwo/go-locale"
 	"github.com/c-bata/go-prompt"
 	"github.com/wzshiming/MachineSpirit/pkg/agent"
 	"github.com/wzshiming/MachineSpirit/pkg/agent/skills"
 	"github.com/wzshiming/MachineSpirit/pkg/agent/tools"
 	llmpkg "github.com/wzshiming/MachineSpirit/pkg/llm"
-	"github.com/wzshiming/MachineSpirit/pkg/persistence"
-	"github.com/wzshiming/MachineSpirit/pkg/persistence/i18n"
 	"github.com/wzshiming/MachineSpirit/pkg/session"
 	"golang.org/x/term"
 )
@@ -29,7 +26,6 @@ var (
 	APIKey       string
 	BaseURL      string
 	WorkspaceDir string
-	Locale       string
 	MaxRetries   int = 30
 )
 
@@ -42,56 +38,11 @@ func init() {
 	flag.StringVar(&APIKey, "api-key", "", "API key for the provider (env fallback OPENAI_API_KEY or ANTHROPIC_API_KEY)")
 	flag.StringVar(&BaseURL, "base-url", "", "Optional base URL for the provider API")
 	flag.StringVar(&WorkspaceDir, "workspace", WorkspaceDir, "Path to workspace directory (optional)")
-	flag.StringVar(&Locale, "locale", "", "Language/locale for internationalized prompts ('en' or 'zh')")
 	flag.IntVar(&MaxRetries, "max-retries", MaxRetries, "Maximum number of retries for tool execution")
 	flag.Parse()
 }
 
 func main() {
-	pm, err := persistence.NewPersistenceManager(WorkspaceDir)
-	if err != nil {
-		slog.Error("Failed to initialize persistence manager", "error", err)
-		os.Exit(1)
-	}
-
-	// Initialize workspace with templates if needed
-	var detectedLocale string
-	if Locale == "" {
-		// Auto-detect system locale
-		tag, err := locale.Detect()
-		if err != nil {
-			slog.Warn("Failed to detect system locale, defaulting to English", "error", err)
-			detectedLocale = "en"
-		} else {
-			// Get the language tag base (e.g., "zh" from "zh-CN")
-			lang := tag.String()
-			// Map to supported locales: zh for Chinese, en for everything else
-			if strings.HasPrefix(lang, "zh") {
-				detectedLocale = "zh"
-			} else {
-				detectedLocale = "en"
-			}
-			slog.Info("Detected system locale", "language", lang, "mapped_to", detectedLocale)
-		}
-		// Set the detected locale in the persistence manager
-		if err := pm.SetLocale(detectedLocale); err != nil {
-			slog.Error("Failed to set detected locale", "locale", detectedLocale, "error", err)
-			os.Exit(1)
-		}
-	} else {
-		// Explicit locale flag takes precedence
-		if err := pm.SetLocale(Locale); err != nil {
-			slog.Error("Invalid locale", "locale", Locale, "error", err)
-			os.Exit(1)
-		}
-		detectedLocale = Locale
-	}
-
-	// Initialize workspace files from templates if they don't exist
-	if err := i18n.InitializeWorkspace(pm.GetBaseDir(), detectedLocale); err != nil {
-		slog.Warn("Failed to initialize workspace templates", "error", err)
-	}
-
 	// Initialize LLM
 	llm, err := llmpkg.NewLLM(
 		llmpkg.WithProvider(Name),
@@ -107,7 +58,7 @@ func main() {
 	ctx := context.Background()
 
 	session := session.NewSession(llm,
-		session.WithBaseDir(pm.GetBaseDir()),
+		session.WithBaseDir(WorkspaceDir),
 		session.WithSave("current"),
 	)
 
@@ -137,7 +88,7 @@ func main() {
 	}
 
 	var ag *agent.Agent
-	subSession := tools.NewSubSessionTool(llm, pm, func(msg llmpkg.Message) {
+	subSession := tools.NewSubSessionTool(llm, WorkspaceDir, func(msg llmpkg.Message) {
 		if ag != nil {
 			ag.AddInput(msg)
 		}
@@ -155,7 +106,7 @@ func main() {
 
 	ag, err = agent.NewAgent(
 		session,
-		agent.WithPersistenceManager(pm),
+		agent.WithWorkspace(WorkspaceDir),
 		agent.WithTools(toolsList...),
 		agent.WithSkills(skillsList),
 		agent.WithMaxRetries(MaxRetries),
@@ -182,7 +133,7 @@ func main() {
 		return
 	}
 
-	histPath := historyFilePath(pm.GetBaseDir())
+	histPath := historyFilePath(WorkspaceDir)
 	histLines, err := loadHistory(histPath)
 	if err != nil {
 		slog.Warn("Failed to load input history", "error", err)
@@ -207,13 +158,9 @@ func main() {
 				if strings.HasPrefix(text, "/help") {
 					fmt.Println("Enter your message to interact with the agent.")
 					fmt.Println("Commands:")
-					fmt.Println("  /help     - Show this help message")
-					fmt.Println("  /reset    - Clear the session")
-					fmt.Println("  /save     - Save the current session to a file")
-					fmt.Println("  /load     - Load a session from a file")
-					fmt.Println("  /bye      - Exit the program")
-					fmt.Println("  /skills   - List available skills")
-					fmt.Println("  /tools    - List available tools")
+					for _, c := range commands {
+						fmt.Printf("  %-15s - %s\n", c.Text, c.Description)
+					}
 					return
 				} else if strings.HasPrefix(text, "/reset") {
 					session.Reset()
@@ -231,11 +178,7 @@ func main() {
 						slog.Error("Failed to save session", "error", err)
 						fmt.Printf("Error: Failed to save session: %v\n", err)
 					} else {
-						displayFilename := filename
-						if !strings.HasSuffix(displayFilename, ".ndjson") {
-							displayFilename += ".ndjson"
-						}
-						fmt.Printf("Session saved to session/%s\n", displayFilename)
+						fmt.Printf("Session saved to session/%s\n", sessionFilename(filename))
 					}
 					return
 				} else if strings.HasPrefix(text, "/load") {
@@ -251,11 +194,7 @@ func main() {
 						slog.Error("Failed to load session", "error", err)
 						fmt.Printf("Error: Failed to load session: %v\n", err)
 					} else {
-						displayFilename := filename
-						if !strings.HasSuffix(displayFilename, ".ndjson") {
-							displayFilename += ".ndjson"
-						}
-						fmt.Printf("Session loaded from session/%s\n", displayFilename)
+						fmt.Printf("Session loaded from session/%s\n", sessionFilename(filename))
 
 						err = session.Recover(ctx)
 						if err != nil {
@@ -275,6 +214,7 @@ func main() {
 					for _, tool := range toolsList {
 						fmt.Printf("- %s: %s\n", tool.Name(), tool.Description())
 					}
+					return
 				} else if strings.HasPrefix(text, "/system-prompt") {
 					prompt := ag.BuildSystemPrompt()
 					fmt.Println("Current System Prompt:")
@@ -299,17 +239,7 @@ func main() {
 			if in.Text == "" || !strings.HasPrefix(in.Text, "/") {
 				return nil
 			}
-			s := []prompt.Suggest{
-				{Text: "/help", Description: "Show the help message"},
-				{Text: "/reset", Description: "Clear the current session"},
-				{Text: "/save", Description: "Save the current session to a file"},
-				{Text: "/load", Description: "Load a session from a file"},
-				{Text: "/bye", Description: "Exit the program"},
-				{Text: "/skills", Description: "List available skills"},
-				{Text: "/tools", Description: "List available tools"},
-				{Text: "/system-prompt", Description: "Show the current system prompt"},
-			}
-			return prompt.FilterHasPrefix(s, in.GetWordBeforeCursor(), true)
+			return prompt.FilterHasPrefix(commands, in.GetWordBeforeCursor(), true)
 		},
 		prompt.OptionPrefix("> "),
 		prompt.OptionHistory(histLines),
@@ -321,12 +251,31 @@ func main() {
 	p.Run()
 }
 
+// commands lists the REPL slash commands for help output and completion.
+var commands = []prompt.Suggest{
+	{Text: "/help", Description: "Show this help message"},
+	{Text: "/reset", Description: "Clear the current session"},
+	{Text: "/save", Description: "Save the current session to a file"},
+	{Text: "/load", Description: "Load a session from a file"},
+	{Text: "/skills", Description: "List available skills"},
+	{Text: "/tools", Description: "List available tools"},
+	{Text: "/system-prompt", Description: "Show the current system prompt"},
+	{Text: "/bye", Description: "Exit the program"},
+}
+
+// sessionFilename returns the session file name as stored on disk.
+func sessionFilename(name string) string {
+	if !strings.HasSuffix(name, ".ndjson") {
+		name += ".ndjson"
+	}
+	return name
+}
+
 func isTty() bool {
 	return term.IsTerminal(int(os.Stdin.Fd()))
 }
 
-// historyFilePath returns the path to the input history file within the
-// workspace's session directory, creating the directory if necessary.
+// historyFilePath returns the path to the input history file within the workspace.
 func historyFilePath(baseDir string) string {
 	return filepath.Join(baseDir, ".ms_history")
 }

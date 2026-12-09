@@ -12,7 +12,6 @@ import (
 	"github.com/wzshiming/MachineSpirit/pkg/agent"
 	"github.com/wzshiming/MachineSpirit/pkg/agent/skills"
 	"github.com/wzshiming/MachineSpirit/pkg/llm"
-	"github.com/wzshiming/MachineSpirit/pkg/persistence"
 	"github.com/wzshiming/MachineSpirit/pkg/session"
 )
 
@@ -32,7 +31,7 @@ type subSessionInfo struct {
 // input queue.
 type SubSessionTool struct {
 	llmProvider llm.LLM
-	pm          *persistence.PersistenceManager
+	baseDir     string
 	addInput    func(llm.Message)
 	buildTools  func() []agent.Tool
 
@@ -47,13 +46,13 @@ type SubSessionTool struct {
 // to each sub-session agent (typically a subset of the main agent's tools).
 func NewSubSessionTool(
 	llmProvider llm.LLM,
-	pm *persistence.PersistenceManager,
+	baseDir string,
 	addInput func(llm.Message),
 	buildTools func() []agent.Tool,
 ) *SubSessionTool {
 	return &SubSessionTool{
 		llmProvider: llmProvider,
-		pm:          pm,
+		baseDir:     baseDir,
 		addInput:    addInput,
 		buildTools:  buildTools,
 		subSessions: make(map[string]*subSessionInfo),
@@ -151,7 +150,7 @@ func (t *SubSessionTool) runSubSession(name, task string) {
 	// Create a dedicated session for the sub-agent.
 	saveFile := fmt.Sprintf("sub-session-%s-%s.ndjson", name, time.Now().UTC().Format("060102150405"))
 	sess := session.NewSession(t.llmProvider,
-		session.WithBaseDir(t.pm.GetBaseDir()),
+		session.WithBaseDir(t.baseDir),
 		session.WithSave(saveFile),
 	)
 
@@ -160,7 +159,7 @@ func (t *SubSessionTool) runSubSession(name, task string) {
 
 	ag, err := agent.NewAgent(
 		sess,
-		agent.WithPersistenceManager(t.pm),
+		agent.WithWorkspace(t.baseDir),
 		agent.WithTools(subTools...),
 		agent.WithSkills(skills.NewSkills()),
 		agent.WithMaxRetries(3),
