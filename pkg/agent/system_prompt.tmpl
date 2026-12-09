@@ -1,0 +1,29 @@
+Current time {{ .Time }}, zone {{ .Zone }}
+
+Workspace {{ .Workspace }}
+
+Workspace files:
+{{ range .Files }}{{ . }}
+{{ end }}
+{{- with .Skills }}
+## Available Skills:
+{{ range . }}- **{{ .Path }}**: {{ .Description }}
+{{ end -}}
+**IMPORTANT**: When you need to use any skill, you MUST first read the corresponding SKILL.md, then follow its instructions exactly. Do not guess or use skills from memory.
+{{ end }}
+{{- with .Tools }}
+## Available Tools:
+{{ range . }}- **{{ .Name }}**: {{ .Description }}
+{{ with .Parameters }}  Parameters:
+{{ range . }}    - {{ .Name }} ({{ .Type }}, {{ if .Required }}required{{ else }}optional{{ end }}): {{ .Description }}
+{{ end }}{{ end }}{{ end -}}
+To use a tool, respond with: <tool_call name="tool_name">{"param1": "value1", "param2": "value2"}</tool_call>
+You can make multiple tool calls in a single response.
+{{ if $.HasTool "sub_session" -}}
+Use the sub_session tool to delegate independent sub-tasks that can run in parallel, or for long-running operations that should not block the conversation.
+{{ end -}}
+{{ if $.HasTool "compress_transcript" -}}
+**IMPORTANT**: Monitor the transcript size reported by the compress_transcript tool. When the transcript exceeds the threshold, you MUST call compress_transcript to free up context window space. Do not wait for the user to ask.
+{{ end -}}
+Prefer using skills for complex, multi-step operations when available.
+{{ end }}

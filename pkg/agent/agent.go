@@ -6,39 +6,25 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"strings"
 	"sync"
-	"time"
 
 	jsonrepair "github.com/RealAlexandreAI/json-repair"
 	"github.com/wzshiming/MachineSpirit/pkg/agent/skills"
 	"github.com/wzshiming/MachineSpirit/pkg/llm"
-	"github.com/wzshiming/MachineSpirit/pkg/persistence"
-	"github.com/wzshiming/MachineSpirit/pkg/persistence/i18n"
 	"github.com/wzshiming/MachineSpirit/pkg/session"
 )
 
 // defaultInputQueueSize is the default buffer size for the input queue.
 const defaultInputQueueSize = 64
 
-// DefaultCompressSystemPrompt is the default prompt used to instruct the LLM
-// how to summarize older conversation messages during transcript compression.
-const DefaultCompressSystemPrompt = `You are summarizing a conversation transcript. Create a concise summary that preserves:
-- Key decisions and their reasoning
-- Important facts, state, and context established
-- Task progress and outcomes
-- Any pending or incomplete items
-Write the summary as a brief narrative that can serve as context for continuing the conversation.`
-
 // Agent orchestrates multi-step reasoning with tool calling and memory.
 type Agent struct {
-	pm          *persistence.PersistenceManager
+	workspace   string
 	session     *session.Session
 	tools       map[string]Tool
 	skills      *skills.Skills
 	maxRetries  int
-	strings     agentStrings
 	mut         sync.Mutex
 	inputQueue  chan llm.Message
 	inputNotify chan struct{}
@@ -69,10 +55,10 @@ func WithMaxRetries(max int) opt {
 	}
 }
 
-// WithPersistenceManager sets the persistence manager for the agent.
-func WithPersistenceManager(pm *persistence.PersistenceManager) opt {
+// WithWorkspace sets the workspace directory shown in the system prompt.
+func WithWorkspace(dir string) opt {
 	return func(a *Agent) {
-		a.pm = pm
+		a.workspace = dir
 	}
 }
 
@@ -94,8 +80,6 @@ func NewAgent(session *session.Session, opts ...opt) (*Agent, error) {
 		o(agent)
 	}
 
-	agent.strings = englishStrings()
-
 	return agent, nil
 }
 
@@ -104,16 +88,13 @@ func (a *Agent) Execute(ctx context.Context, userInput string, output io.Writer)
 	a.mut.Lock()
 	defer a.mut.Unlock()
 
-	// Build the enhanced prompt with memory context and tool information
-	enhancedPrompt := a.buildPrompt(userInput)
-
 	// Decision-making: initial LLM call
 	response, err := a.session.Complete(ctx,
 		session.SessionRequest{
 			SystemPrompt: a.BuildSystemPrompt(),
 			Prompt: session.Message{
 				Role:    session.RoleUser,
-				Content: enhancedPrompt,
+				Content: userInput,
 			},
 		},
 	)
@@ -158,7 +139,7 @@ func (a *Agent) processResponse(ctx context.Context, output io.Writer, response 
 
 	// If we have errors and haven't exceeded retry limit, allow replanning
 	if hasErrors && retryCount < a.maxRetries {
-		feedbackPrompt += fmt.Sprintf(a.strings.ReplanPrompt, retryCount+1, a.maxRetries)
+		feedbackPrompt += fmt.Sprintf(replanPrompt, retryCount+1, a.maxRetries)
 	}
 
 	// Get the next response from the LLM
@@ -372,115 +353,6 @@ func extractTagAttribute(tag, attr string) string {
 	return tag[start : start+end]
 }
 
-// BuildSystemPrompt constructs the full system prompt including workspace
-// context from persistence files and the agent's available skills and tools.
-func (a *Agent) BuildSystemPrompt() string {
-	var parts []string
-
-	if a.pm != nil {
-		baseDir := a.pm.GetBaseDir()
-
-		items := []string{
-			i18n.FileAgents,
-		}
-
-		bootstrap, _ := a.pm.CheckBootstrap()
-		if bootstrap {
-			items = append(items, i18n.FileBootstrap)
-			parts = append(parts, "NOTE: Execute the `BOOTSTRAP.md` process as defined in the workspace.")
-		}
-
-		now := time.Now()
-		zone, offset := now.Zone()
-		parts = append(parts, fmt.Sprintf("Current time %s, zone %s (UTC%+d)", now.Format(time.RFC3339), zone, offset/3600))
-
-		parts = append(parts, fmt.Sprintf("Workspace %s", baseDir))
-
-		// files of baseDir
-		entrys, err := os.ReadDir(baseDir)
-		if err != nil {
-			slog.Warn("Failed to read workspace directory", "dir", baseDir, "error", err)
-		}
-
-		list := make([]string, 0, len(entrys))
-		for _, entry := range entrys {
-			if entry.IsDir() {
-				list = append(list, entry.Name()+"/")
-			} else {
-				list = append(list, entry.Name())
-			}
-		}
-
-		parts = append(parts, "Workspace files:\n"+strings.Join(list, "\n"))
-
-		for _, item := range items {
-			content, err := a.pm.ReadFile(item)
-			if err != nil {
-				if !os.IsNotExist(err) {
-					slog.Warn("Failed to read persistence file", "file", item, "error", err)
-				}
-				continue
-			}
-			if content != "" {
-				parts = append(parts, content)
-			}
-		}
-	}
-
-	var sb strings.Builder
-	sb.WriteString(strings.Join(parts, "\n\n"))
-	sb.WriteString("\n\n")
-
-	// List available skills (higher-level capabilities)
-	if list := a.skills.List(); len(list) != 0 {
-		sb.WriteString(a.strings.AvailableSkillsHeader)
-		for _, skill := range list {
-			sb.WriteString(fmt.Sprintf("- **%s**: %s\n", skill.Path(), skill.Description()))
-		}
-		sb.WriteString(a.strings.UseSkillsHint)
-	}
-
-	// List available tools (low-level operations)
-	if len(a.tools) > 0 {
-		sb.WriteString(a.strings.AvailableToolsHeader)
-		hasSubSession := false
-		hasCompress := false
-		for _, tool := range a.tools {
-			if !tool.Enabled() {
-				continue
-			}
-			sb.WriteString(fmt.Sprintf("- **%s**: %s\n", tool.Name(), tool.Description()))
-			sb.WriteString(FormatToolParameters(tool.Parameters()))
-			if !hasSubSession && tool.Name() == "sub_session" {
-				hasSubSession = true
-			}
-			if !hasCompress && tool.Name() == "compress_transcript" {
-				hasCompress = true
-			}
-		}
-		sb.WriteString(a.strings.ToolCallInstructions)
-		sb.WriteString(a.strings.MultipleToolCallsHint)
-		if hasSubSession {
-			sb.WriteString(a.strings.SubSessionHint)
-		}
-		if hasCompress {
-			sb.WriteString(a.strings.CompressHint)
-		}
-		sb.WriteString(a.strings.PreferSkillsHint)
-	}
-
-	return sb.String()
-}
-
-// buildPrompt constructs the initial prompt with memory and tool information.
-func (a *Agent) buildPrompt(userInput string) string {
-	var sb strings.Builder
-
-	sb.WriteString(userInput)
-
-	return sb.String()
-}
-
 // buildFeedbackPrompt constructs a feedback prompt with tool results.
 func (a *Agent) buildFeedbackPrompt(calls []toolCall, results []toolResult, hasErrors bool) string {
 	var sb strings.Builder
@@ -499,7 +371,7 @@ func (a *Agent) buildFeedbackPrompt(calls []toolCall, results []toolResult, hasE
 	}
 
 	if !hasErrors {
-		sb.WriteString(a.strings.FinalResponsePrompt)
+		sb.WriteString(finalResponsePrompt)
 	}
 
 	return sb.String()

@@ -2,28 +2,15 @@
 
 MachineSpirit is a lightweight, hackable CLI framework for building AI agents.
 
-It combines model providers, tool execution, skill discovery, and editable prompt files into a small, composable runtime that works well for both interactive use and scripting.
+It combines model providers, tool execution, and skill discovery into a small, composable runtime that works well for both interactive use and scripting.
 
 ## Highlights
 
 - Interactive REPL plus stdin pipe mode for automation workflows
 - Pluggable provider support for OpenAI and Anthropic
-- Built-in filesystem and shell tools: `bash`, `read`, `write`
+- Built-in tools: `bash`, `read`, `write`, `sub_session`, `compress_transcript`
 - Skill discovery via `SKILL.md` conventions
-- Editable workspace prompt files to shape behavior and memory
-
-## Workspace Files
-
-Auto-initialized when missing:
-
-- `SOUL.md`
-- `AGENTS.md`
-- `IDENTITY.md`
-- `USER.md`
-- `TOOLS.md`
-- `BOOTSTRAP.md`
-
-Also reads `MEMORY.md` if present.
+- Persistent sessions with automatic transcript compression
 
 ## Skills
 
